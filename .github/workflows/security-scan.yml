@@ -1,0 +1,91 @@
+# This workflow runs security scans against the source code and its
+# dependencies. It runs weekly on Sundays at 00:00 UTC and can also be
+# triggered manually via the Actions tab.
+#
+# Tools:
+#   - Bandit:  static security analysis of Python source code
+#   - Safety:  vulnerability database lookup for Python dependencies
+#   - Mend (WhiteSource) Unified Agent: SCA scan that reuses the existing
+#     `.whitesource` configuration when WS_APIKEY/WS_USERKEY secrets are set
+
+name: Security Scan
+
+on:
+  schedule:
+    # Every Sunday at 00:00 UTC
+    - cron: '0 0 * * 0'
+  workflow_dispatch:
+
+jobs:
+  security-scan:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        if [ -f requirements-ml.txt ]; then pip install -r requirements-ml.txt; fi
+        if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+        if [ -f requirements-test.txt ]; then pip install -r requirements-test.txt; fi
+        if [ -f requirements-reports.txt ]; then pip install -r requirements-reports.txt; fi
+        pip install bandit safety
+    - name: Prepare report directory
+      run: mkdir -p security-reports
+    - name: Run Bandit (Python source security scan)
+      run: |
+        # Emit a human readable report and a JSON report for artifact upload
+        # (use --exit-zero so the report steps never short-circuit the job).
+        bandit -r dataprofiler -f txt -o security-reports/bandit-report.txt --exit-zero
+        bandit -r dataprofiler -f json -o security-reports/bandit-report.json --exit-zero
+        echo "----- Bandit report -----"
+        cat security-reports/bandit-report.txt
+        # Fail the job only when Bandit reports critical findings:
+        # high severity AND high confidence (-lll -iii).
+        bandit -r dataprofiler -lll -iii
+    - name: Run Safety (dependency vulnerability scan)
+      run: |
+        # Aggregate every requirements file that exists in the repo.
+        safety_inputs=""
+        for f in requirements.txt requirements-ml.txt requirements-dev.txt \
+                 requirements-test.txt requirements-reports.txt requirements-docs.txt; do
+          if [ -f "$f" ]; then
+            safety_inputs="$safety_inputs -r $f"
+          fi
+        done
+        # Emit a JSON report for artifact upload (do not fail the job here).
+        safety check $safety_inputs --json --output security-reports/safety-report.json || true
+        echo "----- Safety report -----"
+        # Run again with a human readable report; this step fails the job
+        # if Safety identifies any known vulnerabilities.
+        safety check $safety_inputs --full-report
+    - name: Run Mend (WhiteSource) Unified Agent scan
+      # Only runs when the Mend/WhiteSource credentials are configured as
+      # repository secrets. The scan reuses the inherited `.whitesource`
+      # configuration (capitalone/whitesource-config).
+      env:
+        WS_APIKEY: ${{ secrets.WS_APIKEY }}
+        WS_USERKEY: ${{ secrets.WS_USERKEY }}
+        WS_PRODUCTNAME: DataProfiler
+        WS_PROJECTNAME: ${{ github.event.repository.name }}
+      if: ${{ env.WS_APIKEY != '' }}
+      run: |
+        curl -LJO https://unified-agent.s3.amazonaws.com/wss-unified-agent.jar
+        java -jar wss-unified-agent.jar \
+          -apiKey "$WS_APIKEY" \
+          -userKey "$WS_USERKEY" \
+          -product "$WS_PRODUCTNAME" \
+          -project "$WS_PROJECTNAME" \
+          -d .
+    - name: Upload security scan reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: security-scan-reports
+        path: security-reports/
