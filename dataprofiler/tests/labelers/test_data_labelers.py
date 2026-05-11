@@ -703,3 +703,278 @@ class TestTrainDataLabeler(unittest.TestCase):
         self.assertEqual({"test": 3}, data_labeler.model._parameters)
         self.assertEqual(mock_postprocessor, data_labeler.postprocessor)
         self.assertEqual({"test": 2}, data_labeler.postprocessor._parameters)
+
+
+class TestBaseDataLabelerInitialization(unittest.TestCase):
+    """Initialization-related tests for the BaseDataLabeler."""
+
+    def test_invalid_dirpath_type_raises(self):
+        """A non-string ``dirpath`` should raise ``ValueError`` at init."""
+        with self.assertRaisesRegex(ValueError, "`dirpath` must be a file directory"):
+            BaseDataLabeler(dirpath=123)
+
+    def test_factory_unknown_labeler_type_raises(self):
+        """``DataLabeler`` factory rejects unknown ``labeler_type`` values."""
+        with self.assertRaisesRegex(
+            ValueError, "No DataLabeler class types matched the input"
+        ):
+            dp.DataLabeler(labeler_type="nope")
+
+
+class TestDataLabelerPipelineHelpers(unittest.TestCase):
+    """Tests for set_preprocessor / set_model / set_postprocessor helpers."""
+
+    def _make_labeler(self):
+        # Construct an empty BaseDataLabeler without loading from disk.
+        labeler = BaseDataLabeler.__new__(BaseDataLabeler)
+        labeler._preprocessor = None
+        labeler._model = None
+        labeler._postprocessor = None
+        return labeler
+
+    def test_set_preprocessor_type_error_on_invalid(self):
+        """``set_preprocessor`` requires a BaseDataPreprocessor instance."""
+        labeler = self._make_labeler()
+        with self.assertRaisesRegex(TypeError, "preprocessor"):
+            labeler.set_preprocessor("not a preprocessor")
+
+    def test_set_model_type_error_on_invalid(self):
+        """``set_model`` requires a BaseModel instance."""
+        labeler = self._make_labeler()
+        with self.assertRaisesRegex(TypeError, "BaseModel"):
+            labeler.set_model("not a model")
+
+    def test_set_postprocessor_type_error_on_invalid(self):
+        """``set_postprocessor`` requires a BaseDataPostprocessor instance."""
+        labeler = self._make_labeler()
+        with self.assertRaisesRegex(TypeError, "postprocessor"):
+            labeler.set_postprocessor("not a postprocessor")
+
+    def test_set_preprocessor_accepts_valid_instance(self):
+        """``set_preprocessor`` should accept a valid mock instance."""
+        labeler = self._make_labeler()
+        pre = mock.Mock(spec=data_processing.BaseDataPreprocessor)
+        labeler.set_preprocessor(pre)
+        self.assertIs(labeler._preprocessor, pre)
+
+    def test_set_model_accepts_valid_instance(self):
+        """``set_model`` should accept a valid mock model instance."""
+        labeler = self._make_labeler()
+        model = mock.Mock(spec=BaseModel)
+        labeler.set_model(model)
+        self.assertIs(labeler._model, model)
+
+    def test_set_postprocessor_accepts_valid_instance(self):
+        """``set_postprocessor`` should accept a valid mock instance."""
+        labeler = self._make_labeler()
+        post = mock.Mock(spec=data_processing.BaseDataPostprocessor)
+        labeler.set_postprocessor(post)
+        self.assertIs(labeler._postprocessor, post)
+
+
+class TestDataLabelerSetParams(unittest.TestCase):
+    """Tests for ``BaseDataLabeler.set_params``."""
+
+    def _make_labeler(self, with_components=True):
+        labeler = BaseDataLabeler.__new__(BaseDataLabeler)
+        if with_components:
+            labeler._preprocessor = mock.Mock(spec=data_processing.BaseDataPreprocessor)
+            labeler._preprocessor._parameters = {"a": 1}
+            labeler._model = mock.Mock(spec=BaseModel)
+            labeler._model._parameters = {"b": 2}
+            labeler._postprocessor = mock.Mock(
+                spec=data_processing.BaseDataPostprocessor
+            )
+            labeler._postprocessor._parameters = {"c": 3}
+        else:
+            labeler._preprocessor = None
+            labeler._model = None
+            labeler._postprocessor = None
+        return labeler
+
+    def test_invalid_params_dict_raises(self):
+        """``set_params`` must reject inputs that aren't valid pipeline dicts."""
+        labeler = self._make_labeler()
+        with self.assertRaisesRegex(ValueError, "params dict must have"):
+            labeler.set_params(None)
+        with self.assertRaisesRegex(ValueError, "params dict must have"):
+            labeler.set_params({"bogus": {}})
+
+    def test_param_for_unset_component_raises(self):
+        """Setting params for a component that isn't set must raise."""
+        labeler = self._make_labeler(with_components=False)
+        with self.assertRaisesRegex(ValueError, "were not set in the DataLabeler"):
+            labeler.set_params({"preprocessor": {"default_label": "X"}})
+
+    def test_valid_params_propagate_to_components(self):
+        """Valid params should call set_params on each component."""
+        labeler = self._make_labeler()
+        labeler.check_pipeline = mock.Mock()
+        params = {
+            "preprocessor": {"default_label": "X"},
+            "model": {"default_label": "X"},
+            "postprocessor": {"default_label": "X"},
+        }
+        labeler.set_params(params)
+        labeler._preprocessor.set_params.assert_called_with(default_label="X")
+        labeler._model.set_params.assert_called_with(default_label="X")
+        labeler._postprocessor.set_params.assert_called_with(default_label="X")
+        labeler.check_pipeline.assert_called_once()
+
+
+class TestDataLabelerPredictPipeline(unittest.TestCase):
+    """End-to-end orchestration tests for ``BaseDataLabeler.predict``."""
+
+    def _build_pipeline(self):
+        preprocessor = mock.Mock(spec=data_processing.BaseDataPreprocessor)
+        preprocessor.process.return_value = ["preprocessed"]
+        preprocessor._parameters = {}
+        model = mock.Mock(spec=BaseModel)
+        model.predict.return_value = {"pred": "model_pred"}
+        model._parameters = {}
+        model.label_mapping = {"PAD": 0, "UNKNOWN": 1}
+        postprocessor = mock.Mock(spec=data_processing.BaseDataPostprocessor)
+        postprocessor.process.return_value = {"pred": "post_pred"}
+        postprocessor._parameters = {}
+        return preprocessor, model, postprocessor
+
+    def test_predict_invokes_all_pipeline_components(self):
+        """``predict`` should chain preprocessor -> model -> postprocessor."""
+        preprocessor, model, postprocessor = self._build_pipeline()
+        labeler = BaseDataLabeler.load_with_components(
+            preprocessor=preprocessor, model=model, postprocessor=postprocessor
+        )
+        # Skip pipeline parameter compatibility check for this orchestration
+        # test; we only care about the call sequence.
+        labeler.check_pipeline = mock.Mock()
+        out = labeler.predict(["sample_a", "sample_b"], batch_size=4, verbose=False)
+        preprocessor.process.assert_called_once()
+        model.predict.assert_called_once()
+        postprocessor.process.assert_called_once()
+        # Model receives the preprocessor output and the batch_size
+        model_call = model.predict.call_args
+        self.assertEqual(model_call.args[0], ["preprocessed"])
+        self.assertEqual(model_call.args[1], 4)
+        # Postprocessor receives the model output
+        post_args = postprocessor.process.call_args.args
+        self.assertEqual(post_args[1], {"pred": "model_pred"})
+        # Final return value is the postprocessor's output
+        self.assertEqual(out, {"pred": "post_pred"})
+
+    def test_predict_with_show_confidences_option(self):
+        """``predict_options['show_confidences']`` is propagated to the model."""
+        preprocessor, model, postprocessor = self._build_pipeline()
+        labeler = BaseDataLabeler.load_with_components(
+            preprocessor=preprocessor, model=model, postprocessor=postprocessor
+        )
+        labeler.check_pipeline = mock.Mock()
+        labeler.predict(
+            ["x"],
+            batch_size=8,
+            predict_options={"show_confidences": True},
+            verbose=False,
+        )
+        model.predict.assert_called_once()
+        kwargs = model.predict.call_args.kwargs
+        self.assertTrue(kwargs["show_confidences"])
+
+    def test_predict_with_different_batch_sizes(self):
+        """The configured batch size should be passed to model and preprocessor."""
+        for batch_size in (1, 16, 64):
+            preprocessor, model, postprocessor = self._build_pipeline()
+            labeler = BaseDataLabeler.load_with_components(
+                preprocessor=preprocessor,
+                model=model,
+                postprocessor=postprocessor,
+            )
+            labeler.check_pipeline = mock.Mock()
+            labeler.predict(["one"], batch_size=batch_size, verbose=False)
+            # preprocess receives explicit batch_size via kw
+            pre_kwargs = preprocessor.process.call_args.kwargs
+            self.assertEqual(pre_kwargs.get("batch_size"), batch_size)
+            # model receives batch_size as second positional arg
+            self.assertEqual(model.predict.call_args.args[1], batch_size)
+
+    def test_predict_invalid_data_raises_type_error(self):
+        """Invalid data formats are rejected before the pipeline runs."""
+        preprocessor, model, postprocessor = self._build_pipeline()
+        labeler = BaseDataLabeler.load_with_components(
+            preprocessor=preprocessor, model=model, postprocessor=postprocessor
+        )
+        with self.assertRaisesRegex(TypeError, "Data must be imported"):
+            labeler.predict("a_string", verbose=False)
+
+
+class TestTrainableDataLabelerFitValidation(unittest.TestCase):
+    """Argument validation for ``TrainableDataLabeler.fit``."""
+
+    def _build_labeler(self):
+        preprocessor = mock.Mock(spec=data_processing.BaseDataPreprocessor)
+        preprocessor._parameters = {}
+        postprocessor = mock.Mock(spec=data_processing.BaseDataPostprocessor)
+        postprocessor._parameters = {}
+        model = mock.Mock(spec=BaseTrainableModel)
+        model._parameters = {}
+        model.label_mapping = {"PAD": 0, "UNKNOWN": 1}
+        return TrainableDataLabeler.load_with_components(
+            preprocessor=preprocessor, model=model, postprocessor=postprocessor
+        )
+
+    def test_fit_empty_data_raises(self):
+        """Empty x/y should raise ``ValueError``."""
+        labeler = self._build_labeler()
+        labeler.check_pipeline = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "No data or labels"):
+            labeler.fit(x=[], y=[])
+
+    def test_fit_mismatched_lengths_raises(self):
+        """Mismatched x/y lengths should raise ``ValueError``."""
+        labeler = self._build_labeler()
+        labeler.check_pipeline = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "same length"):
+            labeler.fit(x=["a", "b"], y=["A"])
+
+    def test_fit_invalid_validation_split_raises(self):
+        """Invalid validation_split values are rejected."""
+        labeler = self._build_labeler()
+        labeler.check_pipeline = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "`validation_split`"):
+            labeler.fit(x=["a"], y=["A"], validation_split=1.0)
+        with self.assertRaisesRegex(ValueError, "`validation_split`"):
+            labeler.fit(x=["a"], y=["A"], validation_split=-0.1)
+
+
+class TestDataLabelerSaveToDisk(unittest.TestCase):
+    """``save_to_disk`` dispatches to each component."""
+
+    @mock.patch(
+        "dataprofiler.labelers.data_labelers." "BaseDataLabeler._load_data_labeler"
+    )
+    def test_save_to_disk_dispatches_to_components(self, _mock_load):
+        labeler = BaseDataLabeler("ignored_path")
+        labeler._model = mock.Mock(spec=BaseModel)
+        labeler._preprocessor = mock.Mock(spec=data_processing.BaseDataPreprocessor)
+        labeler._postprocessor = mock.Mock(spec=data_processing.BaseDataPostprocessor)
+
+        with mock.patch("builtins.open", mock.mock_open()):
+            labeler.save_to_disk("/tmp/does_not_matter")
+
+        labeler._model.save_to_disk.assert_called_with("/tmp/does_not_matter")
+        labeler._preprocessor.save_to_disk.assert_called_with("/tmp/does_not_matter")
+        labeler._postprocessor.save_to_disk.assert_called_with("/tmp/does_not_matter")
+
+
+class TestTrainableDataLabelerComponentValidation(unittest.TestCase):
+    """``TrainableDataLabeler.set_model`` requires a trainable model."""
+
+    def test_set_model_requires_fit_method(self):
+        labeler = TrainableDataLabeler()
+        with self.assertRaisesRegex(ValueError, "must have a fit function"):
+            labeler.set_model(mock.Mock(spec=BaseModel))
+
+    def test_set_model_accepts_trainable_model(self):
+        labeler = TrainableDataLabeler()
+        trainable_model = mock.Mock(spec=BaseTrainableModel)
+        # Should not raise
+        labeler.set_model(trainable_model)
+        self.assertIs(labeler._model, trainable_model)
