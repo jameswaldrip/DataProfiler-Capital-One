@@ -28,9 +28,12 @@ def _load_json(path: pathlib.Path) -> dict[str, Any]:
     if not text.strip():
         return {}
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
     except json.JSONDecodeError:
         return {}
+    if isinstance(parsed, dict):
+        return parsed
+    return {}
 
 
 def _format_bandit_section(bandit_path: pathlib.Path) -> tuple[str, int]:

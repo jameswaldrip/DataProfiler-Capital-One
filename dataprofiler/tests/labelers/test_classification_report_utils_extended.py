@@ -16,10 +16,10 @@ from dataprofiler.labelers.classification_report_utils import (
     precision_recall_fscore_support,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def conf_3x3():
@@ -54,11 +54,10 @@ def reverse_label_mapping():
 # TestConvertConfusionMatrixToMCM
 # ---------------------------------------------------------------------------
 
+
 class TestConvertConfusionMatrixToMCM:
     def test_basic_3x3(self, conf_3x3):
-        expected = np.array(
-            [[[3, 1], [1, 1]], [[4, 1], [1, 0]], [[2, 1], [1, 2]]]
-        )
+        expected = np.array([[[3, 1], [1, 1]], [[4, 1], [1, 0]], [[2, 1], [1, 2]]])
         result = convert_confusion_matrix_to_MCM(conf_3x3)
         np.testing.assert_array_equal(result, expected)
 
@@ -80,9 +79,9 @@ class TestConvertConfusionMatrixToMCM:
         mcm = convert_confusion_matrix_to_MCM(conf)
         assert mcm.shape == (1, 2, 2)
         assert mcm[0, 1, 1] == 10  # TP
-        assert mcm[0, 0, 1] == 0   # FP
-        assert mcm[0, 1, 0] == 0   # FN
-        assert mcm[0, 0, 0] == 0   # TN
+        assert mcm[0, 0, 1] == 0  # FP
+        assert mcm[0, 1, 0] == 0  # FN
+        assert mcm[0, 0, 0] == 0  # TN
 
     def test_all_zeros(self):
         conf = np.zeros((3, 3), dtype=int)
@@ -107,18 +106,19 @@ class TestConvertConfusionMatrixToMCM:
         conf = np.array([[0, 5], [0, 0]])
         mcm = convert_confusion_matrix_to_MCM(conf)
         # Class 0: TP=0, FN=5, FP=0, TN=0
-        assert mcm[0, 1, 1] == 0   # TP
-        assert mcm[0, 1, 0] == 5   # FN
-        assert mcm[0, 0, 1] == 0   # FP
+        assert mcm[0, 1, 1] == 0  # TP
+        assert mcm[0, 1, 0] == 5  # FN
+        assert mcm[0, 0, 1] == 0  # FP
         # Class 1: TP=0, FN=0, FP=5, TN=0
-        assert mcm[1, 1, 1] == 0   # TP
-        assert mcm[1, 1, 0] == 0   # FN
-        assert mcm[1, 0, 1] == 5   # FP
+        assert mcm[1, 1, 1] == 0  # TP
+        assert mcm[1, 1, 0] == 0  # FN
+        assert mcm[1, 0, 1] == 5  # FP
 
 
 # ---------------------------------------------------------------------------
 # TestPrecisionRecallFscoreSupport
 # ---------------------------------------------------------------------------
+
 
 class TestPrecisionRecallFscoreSupport:
     def test_no_average_returns_per_class(self, mcm_3x3):
@@ -155,9 +155,7 @@ class TestPrecisionRecallFscoreSupport:
         assert s is None
 
     def test_weighted_average(self, mcm_3x3):
-        p, r, f1, s = precision_recall_fscore_support(
-            mcm_3x3, average="weighted"
-        )
+        p, r, f1, s = precision_recall_fscore_support(mcm_3x3, average="weighted")
         # weighted by support: [2, 1, 3]
         per_p = np.array([0.5, 0.0, 2.0 / 3.0])
         support = np.array([2, 1, 3])
@@ -169,12 +167,8 @@ class TestPrecisionRecallFscoreSupport:
         # Use a confusion matrix where P != R so beta matters
         conf = np.array([[8, 2], [4, 6]])
         mcm = convert_confusion_matrix_to_MCM(conf)
-        _, _, f1_b1, _ = precision_recall_fscore_support(
-            mcm, beta=1.0, average=None
-        )
-        _, _, f2_b2, _ = precision_recall_fscore_support(
-            mcm, beta=2.0, average=None
-        )
+        _, _, f1_b1, _ = precision_recall_fscore_support(mcm, beta=1.0, average=None)
+        _, _, f2_b2, _ = precision_recall_fscore_support(mcm, beta=2.0, average=None)
         # With P != R, F-beta should differ for different beta values
         assert not np.allclose(f1_b1, f2_b2)
 
@@ -218,9 +212,7 @@ class TestPrecisionRecallFscoreSupport:
     def test_weighted_all_zero_support(self):
         conf = np.zeros((2, 2), dtype=int)
         mcm = convert_confusion_matrix_to_MCM(conf)
-        p, r, f1, s = precision_recall_fscore_support(
-            mcm, average="weighted"
-        )
+        p, r, f1, s = precision_recall_fscore_support(mcm, average="weighted")
         np.testing.assert_almost_equal(p, 0.0)
         np.testing.assert_almost_equal(r, 0.0)
         assert s is None
@@ -246,6 +238,7 @@ class TestPrecisionRecallFscoreSupport:
 # ---------------------------------------------------------------------------
 # TestClassificationReport
 # ---------------------------------------------------------------------------
+
 
 class TestClassificationReport:
     def test_output_dict_keys(self, conf_3x3, reverse_label_mapping):
