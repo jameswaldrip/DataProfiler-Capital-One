@@ -1,7 +1,95 @@
+# Dependabot configuration for DataProfiler.
+#
+# Schedules weekly dependency updates for GitHub Actions and the project's
+# pinned pip requirements files. Updates are grouped where appropriate so
+# reviewers see one PR per logical dependency family, and security updates
+# are always allowed regardless of grouping/limit settings.
+#
+# Docs: https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
 version: 2
 updates:
-- package-ecosystem: "github-actions"
-  directory: "/"
-  schedule:
-    interval: weekly
-  open-pull-requests-limit: 5
+  # Keep all reusable GitHub Actions on the latest releases.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "github-actions"
+    commit-message:
+      prefix: "ci(deps)"
+      include: "scope"
+    groups:
+      actions-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Core runtime + dev/test requirements. Dependabot scans the repository root
+  # for any requirements*.txt referenced by this directory and proposes
+  # version bumps weekly.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "python"
+    commit-message:
+      prefix: "deps"
+      prefix-development: "deps(dev)"
+      include: "scope"
+    # Group non-major bumps together so the team reviews one PR per family
+    # per week, while letting majors land in their own PRs for closer review.
+    groups:
+      python-runtime:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "black"
+          - "isort"
+          - "flake8*"
+          - "mypy"
+          - "pre-commit*"
+          - "pytest*"
+          - "coverage"
+          - "tox*"
+          - "check-manifest"
+          - "types-*"
+          - "bandit*"
+          - "safety*"
+          - "pip-audit*"
+        update-types:
+          - "minor"
+          - "patch"
+      python-dev-and-test:
+        applies-to: version-updates
+        patterns:
+          - "black"
+          - "isort"
+          - "flake8*"
+          - "mypy"
+          - "pre-commit*"
+          - "pytest*"
+          - "coverage"
+          - "tox*"
+          - "check-manifest"
+          - "types-*"
+          - "bandit*"
+          - "safety*"
+          - "pip-audit*"
+        update-types:
+          - "minor"
+          - "patch"
+    # Always allow security updates, even if a package was otherwise ignored.
+    allow:
+      - dependency-type: "all"

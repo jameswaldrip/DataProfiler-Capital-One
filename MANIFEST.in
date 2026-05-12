@@ -3,6 +3,7 @@ global-exclude */__pycache__/*
 
 include *.txt
 include CODEOWNERS
+include SECURITY.md
 recursive-include dataprofiler *.avro
 recursive-include dataprofiler *.csv
 recursive-include dataprofiler *.html

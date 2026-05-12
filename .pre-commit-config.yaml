@@ -129,3 +129,18 @@ repos:
         args:
           - "--in-place"
           - "--ignore-pass-statements"
+  # Bandit: Python-focused security linter. Pre-commit blocks only HIGH-severity
+  # / HIGH-confidence findings so existing medium/low items don't break CI;
+  # the weekly Security Triage workflow runs bandit at medium+ severity to
+  # surface those for the triage rotation.
+  # https://github.com/PyCQA/bandit#with-pre-commit
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.9.4
+    hooks:
+      - id: bandit
+        name: bandit (security lint)
+        exclude: (^dataprofiler/tests/|^_docs/|^examples/|versioneer.py|dataprofiler/_version.py)
+        args:
+          - "--severity-level=high"
+          - "--confidence-level=high"
+          - "--quiet"
