@@ -1,0 +1,280 @@
+# Weekly Security Triage Workflow
+#
+# Runs a battery of security scans against the DataProfiler codebase on a
+# recurring schedule and surfaces actionable findings via SARIF (uploaded to
+# the GitHub Security tab) and an auto-generated triage issue. It can also be
+# triggered on demand via `workflow_dispatch` or by changes to security-related
+# configuration on the default branch.
+#
+# Jobs:
+#   * codeql            - GitHub-native static analysis for Python.
+#   * bandit            - Python-focused security linter (SARIF + JSON).
+#   * dependency-review - pip-audit against pinned/floating requirements.
+#   * secret-scan       - TruffleHog scan for committed/leaked secrets.
+#   * triage-report     - Aggregates artifacts and opens/updates a triage issue.
+name: Security Triage
+
+on:
+  schedule:
+    # Every Monday at 09:00 UTC.
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/security-triage.yml"
+      - ".github/dependabot.yml"
+      - ".github/SECURITY_TRIAGE.md"
+      - "SECURITY.md"
+      - ".pre-commit-config.yaml"
+      - "requirements*.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-triage-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  codeql:
+    name: CodeQL (Python)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          queries: security-extended,security-and-quality
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:python"
+
+  bandit:
+    name: Bandit (Python security linter)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install bandit
+        run: |
+          python -m pip install --upgrade pip
+          pip install "bandit[toml,sarif]==1.9.4"
+
+      - name: Run bandit (SARIF for Security tab)
+        # Continue on findings so the SARIF upload + triage-report still run.
+        continue-on-error: true
+        run: |
+          bandit \
+            --recursive dataprofiler \
+            --exclude dataprofiler/tests \
+            --severity-level medium \
+            --confidence-level medium \
+            --format sarif \
+            --output bandit.sarif
+
+      - name: Run bandit (JSON for triage report)
+        continue-on-error: true
+        run: |
+          bandit \
+            --recursive dataprofiler \
+            --exclude dataprofiler/tests \
+            --severity-level low \
+            --confidence-level low \
+            --format json \
+            --output bandit.json
+
+      - name: Upload bandit SARIF to Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: bandit.sarif
+          category: bandit
+
+      - name: Upload bandit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bandit-report
+          path: |
+            bandit.sarif
+            bandit.json
+          if-no-files-found: warn
+
+  dependency-review:
+    name: Dependency vulnerability scan (pip-audit)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install pip-audit
+
+      - name: Run pip-audit against requirements files
+        continue-on-error: true
+        run: |
+          set +e
+          for req in requirements.txt requirements-dev.txt requirements-ml.txt \
+                     requirements-reports.txt requirements-test.txt \
+                     requirements-docs.txt; do
+            if [ -f "$req" ]; then
+              echo "::group::pip-audit $req"
+              pip-audit \
+                --requirement "$req" \
+                --strict \
+                --progress-spinner=off \
+                --format json \
+                --output "pip-audit-${req%.txt}.json" || true
+              echo "::endgroup::"
+            fi
+          done
+          # Always exit 0 so triage-report can aggregate findings.
+          exit 0
+
+      - name: Upload pip-audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-report
+          path: pip-audit-*.json
+          if-no-files-found: warn
+
+  secret-scan:
+    name: Secret scan (TruffleHog)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history so TruffleHog can scan commits, not just HEAD.
+          fetch-depth: 0
+
+      - name: Run TruffleHog
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ""
+          head: ${{ github.ref_name }}
+          extra_args: --results=verified,unknown --json
+        continue-on-error: true
+
+  triage-report:
+    name: Aggregate triage report
+    needs: [codeql, bandit, dependency-review, secret-scan]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download bandit report
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: bandit-report
+          path: ./reports/bandit
+        continue-on-error: true
+
+      - name: Download pip-audit report
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: pip-audit-report
+          path: ./reports/pip-audit
+        continue-on-error: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build triage summary
+        id: summary
+        env:
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_SERVER_URL: ${{ github.server_url }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          GH_SHA: ${{ github.sha }}
+          RESULT_CODEQL: ${{ needs.codeql.result }}
+          RESULT_BANDIT: ${{ needs.bandit.result }}
+          RESULT_DEPREVIEW: ${{ needs.dependency-review.result }}
+          RESULT_SECRETSCAN: ${{ needs.secret-scan.result }}
+        run: |
+          mkdir -p ./reports
+          python .github/scripts/build_triage_summary.py \
+            --bandit ./reports/bandit/bandit.json \
+            --pip-audit-dir ./reports/pip-audit \
+            --output ./reports/triage-summary.md \
+            --gate-output ./reports/should-open.txt
+
+      - name: Upload aggregated report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-triage-summary
+          path: ./reports/triage-summary.md
+
+      - name: Determine if findings exist
+        id: gate
+        run: |
+          should_open="false"
+          for result in \
+            "${{ needs.codeql.result }}" \
+            "${{ needs.bandit.result }}" \
+            "${{ needs.dependency-review.result }}" \
+            "${{ needs.secret-scan.result }}"; do
+            case "$result" in
+              failure|cancelled|timed_out)
+                should_open="true"
+                ;;
+            esac
+          done
+          if [ -f ./reports/should-open.txt ] && [ "$(cat ./reports/should-open.txt)" = "true" ]; then
+            should_open="true"
+          fi
+          echo "should_open=$should_open" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update triage issue
+        if: steps.gate.outputs.should_open == 'true' && github.event_name != 'pull_request'
+        uses: peter-evans/create-issue-from-file@v5
+        with:
+          title: "Weekly security triage — ${{ github.run_id }}"
+          content-filepath: ./reports/triage-summary.md
+          labels: |
+            security
+            triage
